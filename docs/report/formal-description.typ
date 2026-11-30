@@ -20,8 +20,11 @@ Variables are in DeBrujin index format and are of form: $I ::= hat(0) | hat(1) |
 The abstract syntax tree has BNF:
 $
 R ::= zilde | NN\
-M ::= I | lambda R. M | M space M | #math.mono("rec")_R M | zilde | {M} | M,M |
-a | a + a // TODO: More float operators to come, + is just a demo
+M ::= I | lambda R. M | M space M | #math.mono("rec")_R M | zilde | {M} | M,M \ |
+#math.mono("if") M #math.mono("then") M #math.mono("else") M 
+\|  a | a + a | a = a | a > a | a < a | a >= a | a <= a | ¬ a | a
+iversymbols.apl.min a | a iversymbols.apl.max a
+// TODO: More float operators to come, + is just a demo
 $
 
 The rank of a term is the number of dimensions a term has, with rank zero terms
@@ -228,40 +231,28 @@ Ragged arrays are nessecary (eg: to store strings of different lenghts)
 however they can be reconstructed using the BOX rule. For example 
 $(lambda #h(-1pt) zilde .1),(lambda #h(-1pt) zilde .2,3),(lambda #h(-1pt) zilde .4,5,6)$ has shape $3:[]$.
 
-The following rules express that $zilde$ cannot be fixed, and is the neutral element of
-Concatenation.
+There's no point having a recursive construct, if you cannot easily implement a
+base case. So an "if then else" construct is needed. The two clauses are lazily
+evaluated to ensure that recursive programs terminate properly.
 #ruleSet(
   curryst.rule(
-    name: "ZUF",
-    eval($M$,$zilde$,$zilde$),
-    eval(${M}$,$zilde$,$zilde$)
-  ),
-  curryst.rule(
-    name: "ZEL",
-    eval($M_0$,$zilde$,$zilde$),
+    name: "YES",
+    eval($M_0$,$1$,$[]$),
     eval($M_1$,$V$,$s$),
-    eval($M_0,M_1$,$V$,$s$)
+    eval($#math.mono("if") M_0 #math.mono("then") M_1 #math.mono("else") M_2$,$V$,$s$)
   ),
   curryst.rule(
-    name: "ZER",
-    eval($M_0$,$V$,$s$),
-    eval($M_1$,$zilde$,$zilde$),
-    eval($M_0,M_1$,$V$,$s$)
+    name: "NAH",
+    eval($M_0$,$0$,$[]$),
+    eval($M_2$,$V$,$s$),
+    eval($#math.mono("if") M_0 #math.mono("then") M_1 #math.mono("else") M_2$,$V$,$s$)
   ),
 )
-
-The following rules are used to evaluate floating point operators:
-#let ruleFLTOP-helper(name,op) = curryst.rule(
-  name: [#name],
-    eval($M_0$,$a_0$,$[]$),
-    eval($M_1$,$a_1$,$[]$),
-    eval($M_0#op M_1$,$a_0#op a_1$,$[]$)
-)
-
-#ruleSet(
-// TODO: Rules for other float primitives (in appendix)
-  ruleFLTOP-helper("ADD",$+$),
-)
+There is no separate boolean type, instead the floats $0$ and $1$ are used as
+false and true (respectively). This means that the normal boolean operations are
+floating point operators. 
+No $and$ and $or$ operators are needed, because "min" and "max" serve the same
+purpose.
 Note that there is no rank polymorphism procedure designed for any of these
 floating point primitives. In practice, these will be wrapped with functions
-by the interpreter like so: $lambda 0.lambda 0.hat(0)+hat(1)$.
+by the parser like so: $lambda 0.lambda 0.hat(0)+hat(1)$.

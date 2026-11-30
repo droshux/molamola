@@ -66,3 +66,7 @@ However, the concept for this language is inspired by
 the Remora programming language (#link("https://arxiv.org/abs/1912.13451")). The
 key distinction is that Remora is statically typed (with a dependent type
 system) wheras #languageName has no type system.
+
+== Appendix: Additional rules
+
+#include "./appendix.typ"
