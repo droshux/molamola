@@ -18,16 +18,17 @@
 === Boolean rules
 #ruleSet(
   curryst.rule(
-    name: "NT0",
+    name: "NTF",
     eval($M$,$0$,$[]$),
     eval($¬M$,$1$,$[]$),
   ),
   curryst.rule(
-    name: "NT1",
+    name: "NTT",
     eval($M$,$1$,$[]$),
     eval($¬M$,$0$,$[]$),
   ),
   ruleBOOL-helper("EQQ",$=$),
+  ruleBOOL-helper("NEQ",$!=$),
   ruleBOOL-helper("LEQ",$<=$),
   ruleBOOL-helper("GEQ",$>=$),
   ruleBOOL-helper("LET",$<$),

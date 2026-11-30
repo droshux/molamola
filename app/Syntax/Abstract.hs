@@ -17,6 +17,16 @@ data AST
   | Cat AST AST
   | Flt Float
   | Add AST AST
+  | Eq AST AST
+  | NEq AST AST
+  | Gt AST AST
+  | Lt AST AST
+  | GEq AST AST
+  | LEq AST AST
+  | Not AST
+  | Min AST AST
+  | Max AST AST
+  | Ite AST AST AST
   deriving (Generic, Show, Eq)
 
 valueNonZilde :: AST -> Maybe AST

@@ -37,7 +37,9 @@ properties =
               prop_apply_zilde,
               prop_invalid_er,
               prop_rank_too_small,
-              QC.property prop_free_var
+              QC.property prop_free_var,
+              prop_bigStep_ITE_invalid,
+              prop_bigStep_ITE_valid
             ],
         QC.label "Example programs" $
           QC.conjoin
@@ -226,19 +228,57 @@ prop_rank_too_small = QC.forAll generator $
 prop_free_var :: Natural -> QC.Property
 prop_free_var i = runExcept (bigStep $ Index i) QC.=== Left (NoIndex i)
 
+prop_bigStep_ITE_invalid :: QC.Property
+prop_bigStep_ITE_invalid = QC.forAll generator $
+  \(b, m0, m1) ->
+    let ast = Cat Syntax.Abstract.Zilde (Ite b m0 m1)
+     in runExcept (bigStep ast) QC.=== Left (NonBoolArgIte b)
+  where
+    generator = do
+      (badB, _, _) <- bigStepPremise invalidBool
+      (lhs, _, _) <- bigStepPremise $ \_ _ -> True
+      (rhs, _, _) <- bigStepPremise $ \_ _ -> True
+      return (badB, lhs, rhs)
+    invalidBool (Flt a) (Shape []) | a == 0 || a == 1 = False
+    invalidBool _ _ = True
+
+prop_bigStep_ITE_valid :: QC.Property
+prop_bigStep_ITE_valid = QC.forAll generator $ \(expr, expt) -> runExcept (bigStep expr) QC.=== expt
+  where
+    generator = do
+      (mb, b, _) <- bigStepPremise validBool
+      (m0, v0, s0) <- bigStepPremise $ \_ _ -> True
+      (m1, v1, s1) <- bigStepPremise $ \ast _ -> ast /= v0
+      let expr = Cat Syntax.Abstract.Zilde (Ite mb m0 m1)
+      let expt = Right $ if b == Flt 1 then (v0, s0) else (v1, s1)
+      return (expr, expt)
+    validBool (Flt a) (Shape []) = a == 1 || a == 0
+    validBool _ _ = False
+
 prop_bigStep_rules :: QC.Property
 prop_bigStep_rules =
   QC.conjoin
-    [ QC.counterexample "Rule: FLT" prop_bigStep_FLT,
-      QC.counterexample "Rule: BOX" prop_bigStep_BOX,
-      QC.counterexample "Rule: BRX" prop_bigStep_BRX,
-      QC.counterexample "Rule: ZIN" prop_bigStep_ZIN,
-      QC.counterexample "Rule: FIX" prop_bigStep_FIX,
-      QC.counterexample "Rule: ZUF" prop_bigStep_ZUF,
-      QC.counterexample "Rule: ZEL/ZER" prop_bigStep_ZEL_ZER,
-      QC.counterexample "Rule: ADD" prop_bigStep_ADD,
-      QC.counterexample "Rule: CAT" prop_bigStep_CAT
+    [ h "FLT" prop_bigStep_FLT,
+      h "BOX" prop_bigStep_BOX,
+      h "BRX" prop_bigStep_BRX,
+      h "ZIN" prop_bigStep_ZIN,
+      h "FIX" prop_bigStep_FIX,
+      h "ZUF" prop_bigStep_ZUF,
+      h "ZEL/ZER" prop_bigStep_ZEL_ZER,
+      h "ADD" prop_bigStep_ADD,
+      h "MIN" prop_bigStep_MIN,
+      h "MAX" prop_bigStep_MAX,
+      h "EQQ" prop_bigStep_EQQ,
+      h "NEQ" prop_bigStep_NEQ,
+      h "LEQ" prop_bigStep_LEQ,
+      h "GEQ" prop_bigStep_GEQ,
+      h "LET" prop_bigStep_LET,
+      h "GRT" prop_bigStep_GRT,
+      h "CAT" prop_bigStep_CAT,
+      h "NOT" prop_bigStep_NOT
     ]
+  where
+    h name = QC.counterexample ("Rule: " ++ name)
 
 basicRule :: AST -> AST -> Shape -> QC.Property
 basicRule term expTerm expShape = let res = runExcept $ bigStep term in res QC.=== Right (expTerm, expShape)
@@ -302,14 +342,49 @@ prop_bigStep_ZEL_ZER =
     isNonScalar _ (Shape (_ : _)) = True
     isNonScalar _ _ = False
 
-prop_bigStep_ADD :: QC.Property
-prop_bigStep_ADD = QC.forAll generator $ \case
-  ((m0, Flt a0, _), (m1, Flt a1, _)) -> basicRule (Add m0 m1) (Flt $ a0 + a1) (Shape [])
+prop_bigStep_NOT :: Bool -> QC.Property
+prop_bigStep_NOT b = QC.forAll (bigStepPremise evalsToB) $ \case
+  (m, Flt a, _) -> basicRule (Not m) (Flt $ if a == 1 then 0 else 1) (Shape [])
+  _ -> QC.discard -- Filtered by evalsToB
+  where
+    evalsToB (Flt a) (Shape []) | a == 0 || a == 1 = if b then a == 1 else a == 0
+    evalsToB _ _ = False
+
+floatRule :: (AST -> AST -> AST) -> (Float -> Float -> Float) -> QC.Property
+floatRule cons op = QC.forAll generator $ \case
+  ((m0, Flt a0, _), (m1, Flt a1, _)) -> basicRule (cons m0 m1) (Flt $ op a0 a1) (Shape [])
   _ -> QC.discard -- Filtered out by evalsToFlt above
   where
     generator = (,) <$> bigStepPremise evalsToFlt <*> bigStepPremise evalsToFlt
     evalsToFlt (Flt _) (Shape []) = True
     evalsToFlt _ _ = False
+
+prop_bigStep_ADD :: QC.Property
+prop_bigStep_ADD = floatRule Add (+)
+
+prop_bigStep_MIN :: QC.Property
+prop_bigStep_MIN = floatRule Min min
+
+prop_bigStep_MAX :: QC.Property
+prop_bigStep_MAX = floatRule Max max
+
+prop_bigStep_EQQ :: QC.Property
+prop_bigStep_EQQ = floatRule Eq $ \a b -> if a == b then 1 else 0
+
+prop_bigStep_NEQ :: QC.Property
+prop_bigStep_NEQ = floatRule NEq $ \a b -> if a /= b then 1 else 0
+
+prop_bigStep_LEQ :: QC.Property
+prop_bigStep_LEQ = floatRule LEq $ \a b -> if a <= b then 1 else 0
+
+prop_bigStep_GEQ :: QC.Property
+prop_bigStep_GEQ = floatRule GEq $ \a b -> if a >= b then 1 else 0
+
+prop_bigStep_LET :: QC.Property
+prop_bigStep_LET = floatRule Lt $ \a b -> if a < b then 1 else 0
+
+prop_bigStep_GRT :: QC.Property
+prop_bigStep_GRT = floatRule Gt $ \a b -> if a > b then 1 else 0
 
 bigStepPremise :: (AST -> Shape -> Bool) -> QC.Gen (AST, AST, Shape)
 bigStepPremise p = QC.suchThatMap QC.arbitrary $ \ast -> do
