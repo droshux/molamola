@@ -22,7 +22,7 @@ $
 R ::= zilde | NN\
 M ::= I | lambda R. M | M space M | #math.mono("rec")_R M | zilde | {M} | M,M \ |
 #math.mono("if") M #math.mono("then") M #math.mono("else") M 
-\|  a | a + a | a = a | a > a | a < a | a >= a | a <= a | ¬ a | a
+\|  a | a + a | a = a | a != a | a > a | a < a | a >= a | a <= a | ¬ a | a
 iversymbols.apl.min a | a iversymbols.apl.max a
 // TODO: More float operators to come, + is just a demo
 $

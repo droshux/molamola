@@ -14,6 +14,8 @@ import Syntax.Rank (Rank (..))
 data Error
   = NoIndex Natural
   | NonFloatArgs {operator :: String, lhs :: AST, rhs :: AST, issueWithRHS :: Bool}
+  | NonFloatArgNot {ast :: AST}
+  | NonBoolArgIte {ast :: AST}
   | CatScalar {lhs :: AST, rhs :: AST, issueWithRHS :: Bool}
   | CatShapeMismatch {lhsShape :: [Natural], rhsShape :: [Natural]}
   | ApplyingNonApplicable AST
@@ -63,9 +65,38 @@ bigStep (App m0 m1) = do
         && er == Syntax.Rank.Zilde
         then bigStep $ rpolyZ v -- APZ
         else throwMaybe (ApplyingNonApplicable m0) (rpoly er ev0 ev1) >>= bigStep -- APP
-
+bigStep (Ite mb m0 m1) =
+  bigStep mb >>= \case
+    (Flt b, Shape []) | b == 0 || b == 1 -> if b == 1 then bigStep m0 else bigStep m1
+    _ -> throwError NonBoolArgIte {ast = mb}
 -- Rules for primitive floating point operators
 bigStep (Add m0 m1) = primitiveFloat (+) "+" m0 m1
+bigStep (Eq m0 m1) = primitiveFloat h "=" m0 m1
+  where
+    h a b = if a == b then 1 else 0
+bigStep (NEq m0 m1) = primitiveFloat h "!=" m0 m1
+  where
+    h a b = if a /= b then 1 else 0
+bigStep (Gt m0 m1) = primitiveFloat h ">" m0 m1
+  where
+    h a b = if a > b then 1 else 0
+bigStep (Lt m0 m1) = primitiveFloat h "<" m0 m1
+  where
+    h a b = if a < b then 1 else 0
+bigStep (GEq m0 m1) = primitiveFloat h ">=" m0 m1
+  where
+    h a b = if a >= b then 1 else 0
+bigStep (LEq m0 m1) = primitiveFloat h "<=" m0 m1
+  where
+    h a b = if a <= b then 1 else 0
+bigStep (Min m0 m1) = primitiveFloat min "min" m0 m1
+bigStep (Max m0 m1) = primitiveFloat max "max" m0 m1
+bigStep (Not m0) = do
+  let getFlt ev = case ev of (Flt a, Shape []) -> return a; _ -> throwError NonFloatArgNot {ast = m0}
+  a0 <- bigStep m0 >>= getFlt
+  let out = if a0 == 1 then 0 else 1
+  return (Flt out, Shape [])
+
 -- Free variables are stuck terms
 bigStep (Index n) = throwError (NoIndex n)
 
