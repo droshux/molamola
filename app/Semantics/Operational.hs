@@ -1,0 +1,136 @@
+module Semantics.Operational (bigStep, Error (..), reshape, rpoly, rpolyZ) where
+
+import Control.Monad (when)
+import Control.Monad.Except
+import Data.List.NonEmpty (NonEmpty (..))
+import Data.List.NonEmpty qualified
+import GHC.Natural (Natural, naturalToInteger)
+import GHC.Num (integerToInt)
+import Semantics.DeBrujin (applyLambda, applyRecurse)
+import Semantics.Shape (Shape (..), getList, lcm, rank)
+import Syntax.Abstract (AST (..), ErrorNoExpectedRank, expectedRank, rows, unrows)
+import Syntax.Rank (Rank (..))
+
+data Error
+  = NoIndex Natural
+  | NonFloatArgs {operator :: String, lhs :: AST, rhs :: AST, issueWithRHS :: Bool}
+  | CatScalar {lhs :: AST, rhs :: AST, issueWithRHS :: Bool}
+  | CatShapeMismatch {lhsShape :: [Natural], rhsShape :: [Natural]}
+  | ApplyingNonApplicable AST
+  | RankSmallerThanExpected {expected :: Rank, argument :: AST}
+  | InvalidExpectedRank {err :: ErrorNoExpectedRank, argument :: AST}
+  deriving (Show, Eq)
+
+bigStep :: AST -> Except Error (AST, Shape)
+-- Rules for constructing values and simplifying terms with zilde
+bigStep m@(Flt _) = return (m, Shape []) -- FLT
+bigStep m@(Lambda _ _) = return (m, Shape []) -- BOX
+bigStep m@(Recurse _ _) = return (m, Shape []) -- BRX
+bigStep Syntax.Abstract.Zilde = return (Syntax.Abstract.Zilde, Semantics.Shape.Zilde) -- ZIN
+bigStep (Fix m) = do
+  (v', shp) <- bigStep m
+  return $ case shp of
+    Shape s -> (Fix v', Shape (1 : s)) -- FIX
+    Semantics.Shape.Zilde -> (Syntax.Abstract.Zilde, Semantics.Shape.Zilde) -- ZUF
+bigStep (Cat m0 m1) =
+  let mkCatScalarErr = CatScalar m0 m1
+   in bigStep m0 >>= \case
+        (_, Semantics.Shape.Zilde) -> bigStep m1 -- ZEL
+        (_, Shape []) -> throwError $ mkCatScalarErr False
+        ev0@(v'0, Shape s0@(h0 : t0)) ->
+          bigStep m1 >>= \case
+            (_, Semantics.Shape.Zilde) -> return ev0 -- ZER
+            (_, Shape []) -> throwError $ mkCatScalarErr True
+            (v'1, Shape s1@(h1 : t1)) ->
+              if t0 == t1
+                then return (Cat v'0 v'1, Shape $ (h0 + h1) : t0) -- CAT
+                else throwError $ CatShapeMismatch {lhsShape = s0, rhsShape = s1}
+-- Rules for applying terms to eachother
+bigStep (App m0 m1) = do
+  ev1@(v0, s0) <- bigStep m1
+  bigStep m0 >>= \case
+    (Syntax.Abstract.Zilde, _) -> throwError $ ApplyingNonApplicable m0
+    (Lambda r m2, Shape []) | r == rank s0 -> bigStep $ applyLambda m2 v0 -- APL
+    (Recurse r m2, Shape []) | r == rank s0 -> bigStep $ applyRecurse r m2 v0 -- APR
+    ev0@(v, _) -> do
+      -- APP
+      er <- case expectedRank v of
+        Left err -> throwError InvalidExpectedRank {err = err, argument = m0}
+        Right er -> return er
+      when (rank s0 < er) $
+        throwError RankSmallerThanExpected {expected = er, argument = m1}
+      if rank s0 == Syntax.Rank.Zilde
+        && er == Syntax.Rank.Zilde
+        then bigStep $ rpolyZ v -- APZ
+        else throwMaybe (ApplyingNonApplicable m0) (rpoly er ev0 ev1) >>= bigStep -- APP
+
+-- Rules for primitive floating point operators
+bigStep (Add m0 m1) = primitiveFloat (+) "+" m0 m1
+-- Free variables are stuck terms
+bigStep (Index n) = throwError (NoIndex n)
+
+-- Helper to evaluate primitive floating point operators
+primitiveFloat :: (Float -> Float -> Float) -> String -> AST -> AST -> Except Error (AST, Shape)
+primitiveFloat op opName m0 m1 = do
+  let mkErr b = NonFloatArgs {operator = opName, lhs = m0, rhs = m1, issueWithRHS = b}
+  let getFlt b ev = case ev of (Flt a, Shape []) -> return a; _ -> throwError (mkErr b)
+  a0 <- bigStep m0 >>= getFlt False
+  a1 <- bigStep m1 >>= getFlt True
+  return (Flt $ op a0 a1, Shape [])
+
+-- Helps lift the Maybe monad into the Except monad.
+throwMaybe :: Error -> Maybe a -> Except Error a
+throwMaybe _ (Just a) = return a
+throwMaybe e Nothing = throwError e
+
+-- Apply every element of an array to Zilde
+rpolyZ :: AST -> AST
+rpolyZ (Fix m) = Fix (rpolyZ m)
+rpolyZ (Cat m0 m1) = Cat (rpolyZ m0) (rpolyZ m1)
+rpolyZ m = App m Syntax.Abstract.Zilde
+
+-- Core rank-polymorphism procedure
+rpoly :: Rank -> (AST, Shape) -> (AST, Shape) -> Maybe AST
+rpoly (Nat er) (v', Shape s) (v0, Shape s0) = do
+  let (frnt, back) = flip splitAt s0 $ length s0 - n2i er
+  slcm <- Semantics.Shape.lcm (Shape s) (Shape frnt) >>= getList
+  let lhs = reshape slcm s v'
+  let rhs = reshape (slcm ++ back) s0 v0
+  return $ applyArrays (length slcm) lhs rhs
+  where
+    -- reshape leaves its result in a known structure (thanks to foldr Cat)
+    -- Therefore both arguements are going to have the same structure
+    -- Therefore it is safe to mutually recurse
+    -- We use a depth measure to ensure that arrays of the appropriate rank are
+    -- applied to eachother
+    applyArrays :: Int -> AST -> AST -> AST
+    applyArrays d (Cat lhs1 lhs2) (Cat rhs1 rhs2) = Cat (applyArrays d lhs1 rhs1) (applyArrays d lhs2 rhs2)
+    applyArrays 0 lhs rhs = App lhs rhs
+    applyArrays d (Fix lhs) (Fix rhs) | d > 0 = Fix $ applyArrays (d - 1) lhs rhs
+    applyArrays _ _ _ = undefined
+-- The case of expected rank zilde is already handled by rpolyZ
+-- and rpoly only works for non-zilde shapes
+rpoly _ _ _ = Nothing
+
+reshape :: [Natural] -> [Natural] -> AST -> AST
+reshape target actual =
+  let fixUp = nTimes Fix . (length target -) . length
+   in copyData target . fixUp actual
+  where
+    nTimes :: (a -> a) -> Int -> a -> a
+    nTimes _ 0 = id
+    nTimes f n
+      | n > 0 = f . nTimes f (n - 1)
+      | otherwise = undefined
+
+    -- Copy data until AST has given shape. Only works for non-zilde values
+    -- Only works if the given shape is bigger than the original
+    copyData :: [Natural] -> AST -> AST
+    copyData [] ast = ast
+    copyData (d : ds) ast =
+      let unfix = \case Fix t -> t; t -> t
+          (first :| inf) = Data.List.NonEmpty.cycle $ Fix . copyData ds . unfix <$> rows ast
+       in unrows $ first :| take (n2i d - 1) inf
+
+n2i :: Natural -> Int
+n2i = integerToInt . naturalToInteger

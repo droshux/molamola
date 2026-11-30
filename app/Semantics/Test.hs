@@ -1,0 +1,359 @@
+{-# OPTIONS_GHC -Wno-orphans #-}
+
+module Semantics.Test (properties) where
+
+import Control.Monad.Except (runExcept)
+import Data.Either (isRight)
+import Data.List.NonEmpty (NonEmpty ((:|)))
+import Data.Maybe (fromMaybe, isJust, isNothing)
+import GHC.Natural (Natural)
+import Semantics.Operational (Error (..), bigStep, reshape, rpoly, rpolyZ)
+import Semantics.Shape
+import Syntax.Abstract (AST (..), expectedRank, unrows, value, valueNonZilde)
+import Syntax.Rank (Rank (..))
+import Syntax.Test (NonZildeValue (MkNZV), equalUpToCatAssoc)
+import Test.QuickCheck qualified as QC
+import Test.QuickCheck.Monadic qualified as QCM
+
+properties :: QC.Property
+properties =
+  QC.label "Operational Semantics" $
+    QC.conjoin
+      [ QC.label "Shape" $
+          QC.conjoin
+            [ QC.property prop_lcm_zilde,
+              QC.property prop_lcm_rank,
+              QC.counterexample "non-zilde value has no shape or shape zilde" prop_shape_vnz
+            ],
+        QC.label "Big step" $
+          QC.conjoin
+            [ QC.counterexample "rpolyZ does not apply each term to zilde" prop_rpolyZ,
+              QC.counterexample "shape of reshaped array does not match target" prop_reshape_final_shape,
+              QC.counterexample "reshape of two arrays does not give them the same Cat structure" prop_reshape_concistent_structure,
+              QC.counterexample "reshaping an array to it's own shape is not identity (up to Cat structure)" prop_reshape_identity,
+              QC.counterexample "issue with rpoly" prop_rpoly,
+              prop_bigStep_value,
+              QC.label "Big step rules" prop_bigStep_rules,
+              prop_apply_zilde,
+              prop_invalid_er,
+              prop_rank_too_small,
+              QC.property prop_free_var
+            ],
+        QC.label "Example programs" $
+          QC.conjoin
+            [ QC.counterexample "cartesian product" prop_example_cartesian_product
+            ]
+      ]
+
+prop_example_cartesian_product :: QC.Property
+prop_example_cartesian_product =
+  let cart = Lambda (Nat 0) (Lambda (Nat 1) (Lambda (Nat 0) (App (App (Index 2) (Index 1)) (Index 0))))
+      plus = Lambda (Nat 0) (Lambda (Nat 0) (Add (Index 0) (Index 1)))
+      lhs = Cat (Cat (Fix (Flt 0)) (Fix (Flt 1))) (Fix (Flt 2))
+      rhs = Cat (Fix (Flt 3)) (Cat (Fix (Flt 4)) (Fix (Flt 5)))
+      expr = App (App (App cart plus) lhs) rhs
+      expected =
+        Cat
+          (Fix (Cat (Cat (Fix (Flt 3)) (Fix (Flt 4))) (Fix (Flt 5))))
+          ( Cat
+              (Fix (Cat (Cat (Fix (Flt 4)) (Fix (Flt 5))) (Fix (Flt 6))))
+              (Fix (Cat (Cat (Fix (Flt 5)) (Fix (Flt 6))) (Fix (Flt 7))))
+          )
+   in case runExcept (bigStep expr) of
+        Left err -> QC.counterexample (show err) False
+        Right (got, gotShape) ->
+          let errMessage = "Expected: " ++ show expected ++ "\n Got: " ++ show got
+           in QC.counterexample errMessage (equalUpToCatAssoc expected got) QC..&&. Just gotShape QC.=== shape expected
+
+-- TODO: I can't make any of the other example programs without some more constructs and operators.
+
+prop_lcm_zilde :: Shape -> Shape -> QC.Property
+prop_lcm_zilde s0 s1 =
+  s0 == Semantics.Shape.Zilde || s1 == Semantics.Shape.Zilde QC.==>
+    isNothing $
+      Semantics.Shape.lcm s0 s1
+
+prop_lcm_rank :: Shape -> Shape -> QC.Property
+prop_lcm_rank s0 s1 =
+  s0 /= Semantics.Shape.Zilde && s1 /= Semantics.Shape.Zilde QC.==>
+    fmap rank (Semantics.Shape.lcm s0 s1) QC.=== Just (max (rank s0) (rank s1))
+
+prop_shape_vnz :: NonZildeValue -> QC.Property
+prop_shape_vnz (MkNZV ast) = QC.counterexample errMsg $ shape ast QC.=/= Nothing QC..&&. shape ast QC.=/= Just Semantics.Shape.Zilde
+  where
+    errMsg = "Failing NZV: " ++ show ast
+
+prop_reshape_final_shape :: QC.Property
+prop_reshape_final_shape = monadic' $ do
+  -- Target shape must be small and non-zilde.
+  targetShape <- QCM.pick shapeForReshape
+  (ast, currentShape) <- QCM.pick (astFor Nothing)
+  QCM.monitor (QC.counterexample $ "Before Shape: " ++ show currentShape)
+  QCM.monitor (QC.counterexample $ "Before AST: " ++ show ast)
+
+  -- The actual target is the LCM of the current and target shape (easier than
+  target <- run' "Failed to get current shape" $ Semantics.Shape.lcm targetShape (Shape currentShape) >>= getList
+  QCM.monitor (QC.counterexample $ "Target Shape: " ++ show target)
+
+  let resultAST = reshape target currentShape ast
+  QCM.monitor (QC.counterexample $ "After AST: " ++ show resultAST)
+  result <- run' "Failed to get result's shape" $ shape resultAST >>= getList
+  QCM.monitor (QC.counterexample $ "After Shape: " ++ show result)
+
+  return $ target QC.=== result QC..&&. isJust (valueNonZilde resultAST)
+
+prop_reshape_concistent_structure :: QC.Property
+prop_reshape_concistent_structure = monadic' $ do
+  (ast1, shp1) <- QCM.pick (astFor Nothing)
+  QCM.monitor (QC.counterexample $ "LHS Ast: " ++ show ast1)
+  QCM.monitor (QC.counterexample $ "LHS Shape: " ++ show shp1)
+
+  (ast2, shp2) <- QCM.pick (astFor Nothing)
+  QCM.monitor (QC.counterexample $ "RHS Ast: " ++ show ast2)
+  QCM.monitor (QC.counterexample $ "RHS Shape: " ++ show shp2)
+
+  slcm <- run' "Failed to get LCM of shapes" $ Semantics.Shape.lcm (Shape shp1) (Shape shp2) >>= getList
+  QCM.monitor (QC.counterexample $ "LCM of shapes: " ++ show slcm)
+
+  let res1 = describe $ reshape slcm shp1 ast1
+  let res2 = describe $ reshape slcm shp2 ast2
+
+  return $ res1 QC.=== res2
+  where
+    describe :: AST -> String
+    describe (Fix a) = "(" ++ describe a ++ ")"
+    describe (Cat a b) = describe a ++ describe b
+    describe _ = "."
+
+prop_reshape_identity :: QC.Property
+prop_reshape_identity = QCM.monadic (fromMaybe $ QC.property False) $ do
+  (ast, shp) <- QCM.pick (astFor Nothing)
+  let res = reshape shp shp ast
+  return $ equalUpToCatAssoc res ast
+
+-- The implementation isn't performant enough to support enormous data
+shapeForReshape :: QC.Gen Shape
+shapeForReshape = flip QC.suchThat (/= Semantics.Shape.Zilde) $ QC.scale (min 5) QC.arbitrary
+
+astFor :: Maybe Rank -> QC.Gen (AST, [Natural])
+astFor r = do
+  shp <- QC.suchThatMap shapeForReshape getList
+  ast <- genValue r (Shape shp)
+  return (ast, shp)
+
+prop_rpolyZ :: NonZildeValue -> QC.Property
+prop_rpolyZ (MkNZV ast) =
+  let before = describe ast
+      after = describe $ rpolyZ ast
+      expected = map (\case '.' -> 'X'; 'X' -> '_'; c -> c) before
+   in after QC.=== expected
+  where
+    describe :: AST -> String
+    describe (App _ Syntax.Abstract.Zilde) = "X"
+    describe (Fix a) = "(" ++ describe a ++ ")"
+    describe (Cat a b) = describe a ++ describe b
+    describe _ = "."
+
+prop_rpoly :: QC.Property
+prop_rpoly = QCM.monadic (fromMaybe $ QC.counterexample "OH NO" False) $ do
+  (lhs, lhss, er) <- QCM.pick $ QC.suchThat astForRpolyLHS $ \(_, _, er) -> er <= 5
+  QCM.monitor (QC.counterexample $ "LHS Ast: " ++ show lhs)
+  QCM.monitor (QC.counterexample $ "LHS Shape: " ++ show lhss)
+  QCM.monitor (QC.counterexample $ "Expected rank: " ++ show er)
+
+  -- Rank of RHS must be >= than expected rank of LHS
+  (rhs, rhss) <- QCM.pick $ QC.suchThat (astFor Nothing) $ \(_, rhss) -> rank (Shape rhss) >= er
+  QCM.monitor (QC.counterexample $ "RHS Ast: " ++ show rhs)
+  QCM.monitor (QC.counterexample $ "RHS Shape: " ++ show rhss)
+
+  res <- QCM.run $ rpoly er (lhs, lhss) (rhs, Shape rhss)
+  QCM.monitor $ QC.counterexample $ "Result: " ++ show res
+  return $ QC.counterexample "Result is not made up of Apps w/ appropriate ranks" $ rankMatches res
+  where
+    -- Ensure array is made up of Apps,
+    -- where the expected rank of the left equals the rank of the right
+    rankMatches :: AST -> Bool
+    rankMatches (Fix a) = rankMatches a
+    rankMatches (Cat a b) = rankMatches a && rankMatches b
+    rankMatches (App a b) =
+      Just True == do
+        er <- either (const Nothing) Just $ expectedRank a
+        r <- rank <$> shape b
+        return $ er == r
+    rankMatches _ = False
+
+    astForRpolyLHS :: QC.Gen (AST, Shape, Rank)
+    astForRpolyLHS = do
+      er <- QC.suchThat QC.arbitrary (/= Syntax.Rank.Zilde)
+      QC.suchThatMap (astFor (Just er)) $ \(ast, shp) ->
+        -- must be an array not a scalar
+        if rank (Shape shp) > 0 then Just (ast, Shape shp, er) else Nothing
+
+prop_bigStep_value :: QC.Property
+prop_bigStep_value = QC.forAll (QC.suchThat QC.arbitrary (isRight . runExcept . bigStep)) $
+  \ast -> case runExcept $ bigStep ast of
+    Right (res, shp) ->
+      QC.counterexample "ast result of bigStep is not a value" (isJust $ value res)
+        QC..&&. QC.counterexample "shape result of bigStep does not match shape of ast result " (shape res QC.=== Just shp)
+    Left _ -> QC.discard -- The suchThat above ensures bigStep will always succeed
+
+prop_apply_zilde :: QC.Property
+prop_apply_zilde = QC.forAll generator $ \((m0, _, _), (m1, _, _)) -> runExcept (bigStep $ App m0 m1) QC.=== Left (ApplyingNonApplicable m0)
+  where
+    generator = (,) <$> bigStepPremise (\ast _ -> ast == Syntax.Abstract.Zilde) <*> bigStepPremise (\_ _ -> True)
+
+prop_invalid_er :: QC.Property
+prop_invalid_er = QC.forAll generator $ \(m0, m1, err) -> runExcept (bigStep $ App m0 m1) QC.=== Left (InvalidExpectedRank err m0)
+  where
+    generator = do
+      (m0, err) <- QC.suchThatMap (bigStepPremise (\ast _ -> ast /= Syntax.Abstract.Zilde)) $ \(m, v, _) -> case expectedRank v of
+        Left err -> Just (m, err)
+        _ -> Nothing
+      (m1, _, _) <- bigStepPremise (\_ _ -> True)
+      return (m0, m1, err)
+
+prop_rank_too_small :: QC.Property
+prop_rank_too_small = QC.forAll generator $
+  \(m0, m1, r) -> runExcept (bigStep $ App m0 m1) QC.=== Left (RankSmallerThanExpected r m1)
+  where
+    generator = do
+      r <- QC.suchThat QC.arbitrary (/= Syntax.Rank.Zilde)
+      shp <- shapeForReshape
+      m0 <- Cat Syntax.Abstract.Zilde <$> genValue (Just r) shp
+      (m1, _, _) <- bigStepPremise $ \_ -> (< r) . rank
+      return (m0, m1, r)
+
+prop_free_var :: Natural -> QC.Property
+prop_free_var i = runExcept (bigStep $ Index i) QC.=== Left (NoIndex i)
+
+prop_bigStep_rules :: QC.Property
+prop_bigStep_rules =
+  QC.conjoin
+    [ QC.counterexample "Rule: FLT" prop_bigStep_FLT,
+      QC.counterexample "Rule: BOX" prop_bigStep_BOX,
+      QC.counterexample "Rule: BRX" prop_bigStep_BRX,
+      QC.counterexample "Rule: ZIN" prop_bigStep_ZIN,
+      QC.counterexample "Rule: FIX" prop_bigStep_FIX,
+      QC.counterexample "Rule: ZUF" prop_bigStep_ZUF,
+      QC.counterexample "Rule: ZEL/ZER" prop_bigStep_ZEL_ZER,
+      QC.counterexample "Rule: ADD" prop_bigStep_ADD,
+      QC.counterexample "Rule: CAT" prop_bigStep_CAT
+    ]
+
+basicRule :: AST -> AST -> Shape -> QC.Property
+basicRule term expTerm expShape = let res = runExcept $ bigStep term in res QC.=== Right (expTerm, expShape)
+
+prop_bigStep_FLT :: Float -> QC.Property
+prop_bigStep_FLT a = basicRule (Flt a) (Flt a) (Shape [])
+
+prop_bigStep_BOX :: Rank -> AST -> QC.Property
+prop_bigStep_BOX r m = basicRule (Lambda r m) (Lambda r m) (Shape [])
+
+prop_bigStep_BRX :: Rank -> AST -> QC.Property
+prop_bigStep_BRX r m = basicRule (Recurse r m) (Recurse r m) (Shape [])
+
+prop_bigStep_ZIN :: QC.Property
+prop_bigStep_ZIN = basicRule Syntax.Abstract.Zilde Syntax.Abstract.Zilde Semantics.Shape.Zilde
+
+prop_bigStep_FIX :: QC.Property
+prop_bigStep_FIX = QC.forAll (bigStepPremise nonZildeShape) $ \case
+  (ast, val, Shape shp) -> basicRule (Fix ast) (Fix val) (Shape (1 : shp))
+  _ -> QC.discard -- Other cases already handled by generator
+  where
+    nonZildeShape _ (Shape _) = True
+    nonZildeShape _ _ = False
+
+prop_bigStep_CAT :: QC.Property
+prop_bigStep_CAT = QC.forAll generator $ \case
+  -- Both non-scalar
+  ((m0, v'0, Shape s0@(h0 : t0)), (m1, v'1, Shape s1@(h1 : t1))) ->
+    if t0 == t1
+      -- Almost never going to be this case but whatever
+      then QC.label "CAT Tail match!" $ basicRule (Cat m0 m1) (Cat v'0 v'1) (Shape (h0 + h1 : t0))
+      else
+        let res = runExcept $ bigStep (Cat m0 m1)
+            expected = Left CatShapeMismatch {lhsShape = s0, rhsShape = s1}
+         in res QC.=== expected
+  ((m0, _, Shape []), (m1, _, _)) -> expectCatScalar m0 m1 False
+  ((m0, _, _), (m1, _, Shape [])) -> expectCatScalar m0 m1 True
+  _ -> QC.discard -- Other cases handled by ZEL/ZER, blocked by generator
+  where
+    generator = (,) <$> bigStepPremise nonZilde <*> bigStepPremise nonZilde
+    nonZilde Syntax.Abstract.Zilde Semantics.Shape.Zilde = False
+    nonZilde _ _ = True
+    expectCatScalar :: AST -> AST -> Bool -> QC.Property
+    expectCatScalar m0 m1 rhs =
+      let res = runExcept $ bigStep $ Cat m0 m1
+          expected = Left $ CatScalar m0 m1 rhs
+       in res QC.=== expected
+
+prop_bigStep_ZUF :: QC.Property
+prop_bigStep_ZUF = QC.forAll (bigStepPremise evalsToZilde) $ \(m, _, _) -> basicRule (Fix m) Syntax.Abstract.Zilde Semantics.Shape.Zilde
+  where
+    evalsToZilde Syntax.Abstract.Zilde Semantics.Shape.Zilde = True
+    evalsToZilde _ _ = False
+
+prop_bigStep_ZEL_ZER :: QC.Property
+prop_bigStep_ZEL_ZER =
+  QC.forAll (bigStepPremise isNonScalar) $
+    \(m, v, s) ->
+      basicRule (Cat Syntax.Abstract.Zilde m) v s QC..&&. basicRule (Cat m Syntax.Abstract.Zilde) v s
+  where
+    isNonScalar _ (Shape (_ : _)) = True
+    isNonScalar _ _ = False
+
+prop_bigStep_ADD :: QC.Property
+prop_bigStep_ADD = QC.forAll generator $ \case
+  ((m0, Flt a0, _), (m1, Flt a1, _)) -> basicRule (Add m0 m1) (Flt $ a0 + a1) (Shape [])
+  _ -> QC.discard -- Filtered out by evalsToFlt above
+  where
+    generator = (,) <$> bigStepPremise evalsToFlt <*> bigStepPremise evalsToFlt
+    evalsToFlt (Flt _) (Shape []) = True
+    evalsToFlt _ _ = False
+
+bigStepPremise :: (AST -> Shape -> Bool) -> QC.Gen (AST, AST, Shape)
+bigStepPremise p = QC.suchThatMap QC.arbitrary $ \ast -> do
+  (val, shp) <- either (const Nothing) Just $ runExcept $ bigStep ast
+  if p val shp then return (ast, val, shp) else Nothing
+
+-- Generates an extremely simple value with a given shape,
+genValue :: Maybe Rank -> Shape -> QC.Gen AST
+genValue _ Semantics.Shape.Zilde = pure Syntax.Abstract.Zilde
+genValue r (Shape []) =
+  let next = pure (Flt 0) -- QC.scale (\x -> max 0 $ x - 1) QC.arbitrary
+   in QC.oneof $ case r of
+        Nothing ->
+          [ Flt <$> QC.arbitrary,
+            Lambda
+              <$> QC.arbitrary
+              <*> next,
+            Recurse
+              <$> QC.arbitrary
+              <*> next
+          ]
+        Just er ->
+          [ Lambda er <$> next,
+            Recurse er <$> next
+          ]
+genValue r (Shape (d : ds)) = do
+  h <- genValue r (Shape ds)
+  t <- QC.vectorOf (fromEnum $ d - 1) $ genValue r (Shape ds)
+  return $ unrows $ Fix <$> h :| t
+
+-- Helper for monadic properties
+monadic' :: (QC.Testable a) => QCM.PropertyM (Either String) a -> QC.Property
+monadic' = QCM.monadic (either (\s -> QC.counterexample s $ QC.property False) id)
+
+-- Use a Maybe in a monadic property, providing an error message if it is none
+run' :: String -> Maybe a -> QCM.PropertyM (Either String) a
+run' errMsg = QCM.run . maybe (Left errMsg) Right
+
+instance QC.Arbitrary Shape where
+  -- Randomly generated Shapes are only zilde 1/4 of the time
+  arbitrary =
+    QC.frequency
+      [ (3, Shape <$> QC.listOf (fmap (+ 1) QC.arbitrary)),
+        (1, return Semantics.Shape.Zilde)
+      ]
+  shrink Semantics.Shape.Zilde = []
+  shrink (Shape _) = [Semantics.Shape.Zilde]

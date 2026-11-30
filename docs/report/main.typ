@@ -27,7 +27,7 @@ The abstract syntax tree has BNF:
 $
 R ::= zilde | NN\
 M ::= I | lambda R. M | M space M | #math.mono("rec")_R M | zilde | {M} | M,M |
-a | a + a // TODO: More float operators to come, + is just a demo
+a | M + M // TODO: More float operators to come, + is just a demo
 $
 
 The rank of a term is the number of dimensions a term has, with rank zero terms
@@ -62,7 +62,8 @@ $
 A special subset of values are considered "Applicable".
 Applicable values are values that can be applied to other terms. They represent
 arrays of functions and are entirely made up of lambda abstractions or recursion
-constructs. A value is applicable if and only if it has an expected rank, and
+constructs that all have the same annotation. 
+A value is applicable if and only if it has an expected rank, and
 the algorithm for determining the expected rank of a value (and thus whether or
 not it is applicable) is as follows:
 $
@@ -111,7 +112,7 @@ the following two rules:
   ),
 )
 // TODO: This might be wrong, it's supposed to be multiple substitution. 
-Where $H=(M_2[((#math.mono("rec")_("rank"\(s_0\)) M_2) space V_0)^(arrow.t
+Where $H=(M_2[(#math.mono("rec")_("rank"\(s_0\)) M_2)^(arrow.t
 arrow.t)\/hat(0)" and "V_0^(arrow.t arrow.t)\/hat(1)])^(arrow.b arrow.b)$.
 These two rules are equivalent to the normal rules for DeBrujin indexed lambda
 calculus, but only apply when the rank of the argument matches the rank of the
@@ -129,11 +130,10 @@ For example: the least common multiple of $4:7:[]$ and $3:[]$ is $4:21
 
 To apply array $M_0$ to array $M_1$ you need to perform the following process
 ($#math.mono("rpoly")\(M_0,M_1)$):
-- The $M_0$ must be an Applicable Value (entirely composed of lambda or
-  recursive construct terms).
+- The $M_0$ must be an Applicable Value (must have an expected rank).
 - Let $s$ be the least common multiple of the shape of $M_0$, and the shape of
-  $M_1$ *without the last $R$ dimensions*, where $R$ is the rank of $M_0$'s
-  argument type. For example if $M_0$ expects type $T^2$ and has shape $1:2:3:[]$
+  $M_1$ *without the last $R$ dimensions*, where $R$ is the expected rank of $M_0$
+  For example if $M_0$ expects rank $2$ and has shape $1:2:3:[]$
   and $M_1$ has shape $4:5:6:7:[]$ then $s$ will be the least common multiple of
   $1:2:3:[]$ and $4:5:[]$ which is $1:4:15:[]$.
 - Duplicate elements of $M_0$ so that it has shape $s$ (in this case $1:4:15:[]$.
@@ -175,10 +175,11 @@ greater than zero and an expected rank):
   "er"(V')=zilde\  "and"\ "rank"(s_0)>0
   $],
   curryst.prooftree(curryst.rule(
-    name: "ALZ",
-    eval($M$,$V'$,$s_0$),
+    name: "APZ",
+    eval($M_0$,$V'$,$s_0$),
+    eval($M_1$,$zilde$,$zilde$),
     eval($#math.mono("rpoly_z")\(V')$,$V$,$s_1$),
-    eval($M zilde$,$V$,$s_1$)
+    eval($M_0 space M_1$,$V$,$s_1$)
   )),
   [$
   "er"(V')<"rank"(s_1) \ "or"\
@@ -186,11 +187,11 @@ greater than zero and an expected rank):
   $],
   ruleSet(curryst.prooftree(curryst.rule(
     name: "APP",
-    eval($M$,$V'$,$s_0$),
-    eval($N$,$V_0$,$s_1$),
+    eval($M_0$,$V'$,$s_0$),
+    eval($M_1$,$V_0$,$s_1$),
     eval($#math.mono("rpoly")\(chevron.l V'|s_0 chevron.r,chevron.l V_0|s_1
     chevron.r)$,$V_1$,$s_2$), 
-    eval($M N$,$V_1$,$s_2$)
+    eval($M_0 space M_1$,$V_1$,$s_2$)
   ))),
 )
 The rank polymorphism procdeures assume that values (applicable or otherwise)
@@ -205,6 +206,10 @@ constructed with a single rule but with a small set:
   curryst.rule(
     name: "BOX",
     eval($lambda R.M$,$lambda R.M$, $[]$)
+  ),
+  curryst.rule(
+    name: "BRX",
+    eval($#math.mono("rec")_R M$,$#math.mono("rec")_R M$,$[]$)
   ),
   curryst.rule(
     name: "ZIN",
@@ -237,19 +242,15 @@ Concatenation.
   ),
   curryst.rule(
     name: "ZEL",
-    eval($M$,$V'$,$s$),
-    eval($zilde,M$,$V'$,$s$)
+    eval($M_0$,$zilde$,$zilde$),
+    eval($M_1$,$V$,$s$),
+    eval($M_0,M_1$,$V$,$s$)
   ),
   curryst.rule(
     name: "ZER",
-    eval($M$,$V'$,$s$),
-    eval($M,zilde$,$V'$,$s$)
-  ),
-  curryst.rule(
-    name:"ZCT",
-    eval($M_0$,$zilde$,$zilde$),
+    eval($M_0$,$V$,$s$),
     eval($M_1$,$zilde$,$zilde$),
-    eval($M_0,M_1$,$zilde$,$zilde$),
+    eval($M_0,M_1$,$V$,$s$)
   )
 )
 
