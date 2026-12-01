@@ -39,8 +39,21 @@
 #ruleSet(
 // TODO: Rules for other float primitives
   ruleFLTOP-helper("ADD",$+$),
+  ruleFLTOP-helper("SUB",$-$),
+  ruleFLTOP-helper("MUL",$times$),
+  ruleFLTOP-helper("DIV",$div$),
   ruleFLTOP-helper("MAX",$iversymbols.apl.max$,op2:$"max"(a_0,a_1)$),
   ruleFLTOP-helper("MIN",$iversymbols.apl.min$,op2:$"min"(a_0,a_1)$),
+  curryst.rule(
+    name: "FLR",
+    eval($M$,$a$,$[]$),
+    eval($floor.l M floor.r$,$floor.l a floor.r$,$[]$)
+  ),
+  curryst.rule(
+    name: "CEL",
+    eval($M$,$a$,$[]$),
+    eval($ceil.l M ceil.r$,$ceil.l a ceil.r$,$[]$)
+  ),
 )
 
 === $zilde$ Rules

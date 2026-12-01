@@ -2,12 +2,11 @@
 
 module Semantics.Test (properties) where
 
-import Control.Monad.Except (runExcept)
 import Data.Either (isRight)
 import Data.List.NonEmpty (NonEmpty ((:|)))
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import GHC.Natural (Natural)
-import Semantics.Operational (Error (..), bigStep, reshape, rpoly, rpolyZ)
+import Semantics.Operational (Error (..), bigStep, reshape, rpoly, rpolyZ, runBigStep)
 import Semantics.Shape
 import Syntax.Abstract (AST (..), expectedRank, unrows, value, valueNonZilde)
 import Syntax.Rank (Rank (..))
@@ -43,7 +42,11 @@ properties =
             ],
         QC.label "Example programs" $
           QC.conjoin
-            [ QC.counterexample "cartesian product" prop_example_cartesian_product
+            [ QC.counterexample "cartesian product" prop_example_cartesian_product,
+              QC.counterexample "addition" prop_example_addition,
+              QC.counterexample "half" prop_example_half,
+              QC.counterexample "factorial" prop_example_factorial,
+              QC.counterexample "fibbonacci" prop_example_fibbonacci
             ]
       ]
 
@@ -61,13 +64,43 @@ prop_example_cartesian_product =
               (Fix (Cat (Cat (Fix (Flt 4)) (Fix (Flt 5))) (Fix (Flt 6))))
               (Fix (Cat (Cat (Fix (Flt 5)) (Fix (Flt 6))) (Fix (Flt 7))))
           )
-   in case runExcept (bigStep expr) of
+   in case runBigStep (bigStep expr) of
         Left err -> QC.counterexample (show err) False
         Right (got, gotShape) ->
           let errMessage = "Expected: " ++ show expected ++ "\n Got: " ++ show got
            in QC.counterexample errMessage (equalUpToCatAssoc expected got) QC..&&. Just gotShape QC.=== shape expected
 
--- TODO: I can't make any of the other example programs without some more constructs and operators.
+prop_example_addition :: Float -> Float -> QC.Property
+prop_example_addition m n =
+  let expr = Lambda (Nat 0) (Lambda (Nat 0) (Add (Index 1) (Index 0)))
+   in runBigStep (bigStep $ App (App expr (Flt m)) (Flt n)) QC.=== Right (Flt (m + n), Shape [])
+
+prop_example_half :: Float -> QC.Property
+prop_example_half a =
+  let expr = Lambda (Nat 0) (Floor (Div (Index 0) (Flt 2)))
+      expected = fromInteger (floor (a / 2))
+   in runBigStep (bigStep $ App expr (Flt a)) QC.=== Right (Flt expected, Shape [])
+
+prop_example_factorial :: Natural -> QC.Property
+prop_example_factorial n =
+  let expr = Recurse (Nat 0) (Ite (Lt (Index 1) (Flt 2)) (Flt 1) (Mul (Index 1) (App (Index 0) (Sub (Index 1) (Flt 1)))))
+      -- Compute fact using floats to ensure that precision behaviour is the same
+      expected = Right (Flt $ fact $ fromIntegral n, Shape [])
+   in runBigStep (bigStep $ App expr (Flt $ fromIntegral n)) QC.=== expected
+  where
+    fact a
+      | a < 2 = 1
+      | otherwise = a * fact (a - 1)
+
+prop_example_fibbonacci :: Natural -> QC.Property
+prop_example_fibbonacci n =
+  let expr = Recurse (Nat 0) (Ite (Lt (Index 1) (Flt 2)) (Index 1) (Add (App (Index 0) (Sub (Index 1) (Flt 1))) (App (Index 0) (Sub (Index 1) (Flt 2)))))
+      expected = Right (Flt $ fib $ fromIntegral n, Shape [])
+   in runBigStep (bigStep $ App expr (Flt $ fromIntegral n)) QC.=== expected
+  where
+    fib a
+      | a < 2 = a
+      | otherwise = fib (a - 1) + fib (a - 2)
 
 prop_lcm_zilde :: Shape -> Shape -> QC.Property
 prop_lcm_zilde s0 s1 =
@@ -192,20 +225,20 @@ prop_rpoly = QCM.monadic (fromMaybe $ QC.counterexample "OH NO" False) $ do
         if rank (Shape shp) > 0 then Just (ast, Shape shp, er) else Nothing
 
 prop_bigStep_value :: QC.Property
-prop_bigStep_value = QC.forAll (QC.suchThat QC.arbitrary (isRight . runExcept . bigStep)) $
-  \ast -> case runExcept $ bigStep ast of
+prop_bigStep_value = QC.forAll (QC.suchThat QC.arbitrary (isRight . runBigStep . bigStep)) $
+  \ast -> case runBigStep $ bigStep ast of
     Right (res, shp) ->
       QC.counterexample "ast result of bigStep is not a value" (isJust $ value res)
         QC..&&. QC.counterexample "shape result of bigStep does not match shape of ast result " (shape res QC.=== Just shp)
     Left _ -> QC.discard -- The suchThat above ensures bigStep will always succeed
 
 prop_apply_zilde :: QC.Property
-prop_apply_zilde = QC.forAll generator $ \((m0, _, _), (m1, _, _)) -> runExcept (bigStep $ App m0 m1) QC.=== Left (ApplyingNonApplicable m0)
+prop_apply_zilde = QC.forAll generator $ \((m0, _, _), (m1, _, _)) -> runBigStep (bigStep $ App m0 m1) QC.=== Left (ApplyingNonApplicable m0)
   where
     generator = (,) <$> bigStepPremise (\ast _ -> ast == Syntax.Abstract.Zilde) <*> bigStepPremise (\_ _ -> True)
 
 prop_invalid_er :: QC.Property
-prop_invalid_er = QC.forAll generator $ \(m0, m1, err) -> runExcept (bigStep $ App m0 m1) QC.=== Left (InvalidExpectedRank err m0)
+prop_invalid_er = QC.forAll generator $ \(m0, m1, err) -> runBigStep (bigStep $ App m0 m1) QC.=== Left (InvalidExpectedRank err m0)
   where
     generator = do
       (m0, err) <- QC.suchThatMap (bigStepPremise (\ast _ -> ast /= Syntax.Abstract.Zilde)) $ \(m, v, _) -> case expectedRank v of
@@ -216,7 +249,7 @@ prop_invalid_er = QC.forAll generator $ \(m0, m1, err) -> runExcept (bigStep $ A
 
 prop_rank_too_small :: QC.Property
 prop_rank_too_small = QC.forAll generator $
-  \(m0, m1, r) -> runExcept (bigStep $ App m0 m1) QC.=== Left (RankSmallerThanExpected r m1)
+  \(m0, m1, r) -> runBigStep (bigStep $ App m0 m1) QC.=== Left (RankSmallerThanExpected r m1)
   where
     generator = do
       r <- QC.suchThat QC.arbitrary (/= Syntax.Rank.Zilde)
@@ -226,13 +259,13 @@ prop_rank_too_small = QC.forAll generator $
       return (m0, m1, r)
 
 prop_free_var :: Natural -> QC.Property
-prop_free_var i = runExcept (bigStep $ Index i) QC.=== Left (NoIndex i)
+prop_free_var i = runBigStep (bigStep $ Index i) QC.=== Left (NoIndex i)
 
 prop_bigStep_ITE_invalid :: QC.Property
 prop_bigStep_ITE_invalid = QC.forAll generator $
   \(b, m0, m1) ->
     let ast = Cat Syntax.Abstract.Zilde (Ite b m0 m1)
-     in runExcept (bigStep ast) QC.=== Left (NonBoolArgIte b)
+     in runBigStep (bigStep ast) QC.=== Left (NonBoolArg b)
   where
     generator = do
       (badB, _, _) <- bigStepPremise invalidBool
@@ -243,7 +276,7 @@ prop_bigStep_ITE_invalid = QC.forAll generator $
     invalidBool _ _ = True
 
 prop_bigStep_ITE_valid :: QC.Property
-prop_bigStep_ITE_valid = QC.forAll generator $ \(expr, expt) -> runExcept (bigStep expr) QC.=== expt
+prop_bigStep_ITE_valid = QC.forAll generator $ \(expr, expt) -> runBigStep (bigStep expr) QC.=== expt
   where
     generator = do
       (mb, b, _) <- bigStepPremise validBool
@@ -266,6 +299,9 @@ prop_bigStep_rules =
       h "ZUF" prop_bigStep_ZUF,
       h "ZEL/ZER" prop_bigStep_ZEL_ZER,
       h "ADD" prop_bigStep_ADD,
+      h "SUB" prop_bigStep_SUB,
+      h "MUL" prop_bigStep_MUL,
+      h "DIV" prop_bigStep_DIV,
       h "MIN" prop_bigStep_MIN,
       h "MAX" prop_bigStep_MAX,
       h "EQQ" prop_bigStep_EQQ,
@@ -281,7 +317,7 @@ prop_bigStep_rules =
     h name = QC.counterexample ("Rule: " ++ name)
 
 basicRule :: AST -> AST -> Shape -> QC.Property
-basicRule term expTerm expShape = let res = runExcept $ bigStep term in res QC.=== Right (expTerm, expShape)
+basicRule term expTerm expShape = let res = runBigStep $ bigStep term in res QC.=== Right (expTerm, expShape)
 
 prop_bigStep_FLT :: Float -> QC.Property
 prop_bigStep_FLT a = basicRule (Flt a) (Flt a) (Shape [])
@@ -311,7 +347,7 @@ prop_bigStep_CAT = QC.forAll generator $ \case
       -- Almost never going to be this case but whatever
       then QC.label "CAT Tail match!" $ basicRule (Cat m0 m1) (Cat v'0 v'1) (Shape (h0 + h1 : t0))
       else
-        let res = runExcept $ bigStep (Cat m0 m1)
+        let res = runBigStep $ bigStep (Cat m0 m1)
             expected = Left CatShapeMismatch {lhsShape = s0, rhsShape = s1}
          in res QC.=== expected
   ((m0, _, Shape []), (m1, _, _)) -> expectCatScalar m0 m1 False
@@ -323,7 +359,7 @@ prop_bigStep_CAT = QC.forAll generator $ \case
     nonZilde _ _ = True
     expectCatScalar :: AST -> AST -> Bool -> QC.Property
     expectCatScalar m0 m1 rhs =
-      let res = runExcept $ bigStep $ Cat m0 m1
+      let res = runBigStep $ bigStep $ Cat m0 m1
           expected = Left $ CatScalar m0 m1 rhs
        in res QC.=== expected
 
@@ -350,17 +386,29 @@ prop_bigStep_NOT b = QC.forAll (bigStepPremise evalsToB) $ \case
     evalsToB (Flt a) (Shape []) | a == 0 || a == 1 = if b then a == 1 else a == 0
     evalsToB _ _ = False
 
-floatRule :: (AST -> AST -> AST) -> (Float -> Float -> Float) -> QC.Property
-floatRule cons op = QC.forAll generator $ \case
-  ((m0, Flt a0, _), (m1, Flt a1, _)) -> basicRule (cons m0 m1) (Flt $ op a0 a1) (Shape [])
+floatRuleWithPredicate :: (Float -> Float -> Bool) -> (AST -> AST -> AST) -> (Float -> Float -> Float) -> QC.Property
+floatRuleWithPredicate p cons op = QC.forAll generator $ \case
+  ((m0, Flt a0, _), (m1, Flt a1, _)) | p a0 a1 -> basicRule (cons m0 m1) (Flt $ op a0 a1) (Shape [])
   _ -> QC.discard -- Filtered out by evalsToFlt above
   where
     generator = (,) <$> bigStepPremise evalsToFlt <*> bigStepPremise evalsToFlt
     evalsToFlt (Flt _) (Shape []) = True
     evalsToFlt _ _ = False
 
+floatRule :: (AST -> AST -> AST) -> (Float -> Float -> Float) -> QC.Property
+floatRule = floatRuleWithPredicate (const $ const True)
+
 prop_bigStep_ADD :: QC.Property
 prop_bigStep_ADD = floatRule Add (+)
+
+prop_bigStep_SUB :: QC.Property
+prop_bigStep_SUB = floatRule Sub (-)
+
+prop_bigStep_MUL :: QC.Property
+prop_bigStep_MUL = floatRule Mul (*)
+
+prop_bigStep_DIV :: QC.Property
+prop_bigStep_DIV = floatRuleWithPredicate (const (> 0)) Div (/)
 
 prop_bigStep_MIN :: QC.Property
 prop_bigStep_MIN = floatRule Min min
@@ -388,7 +436,7 @@ prop_bigStep_GRT = floatRule Gt $ \a b -> if a > b then 1 else 0
 
 bigStepPremise :: (AST -> Shape -> Bool) -> QC.Gen (AST, AST, Shape)
 bigStepPremise p = QC.suchThatMap QC.arbitrary $ \ast -> do
-  (val, shp) <- either (const Nothing) Just $ runExcept $ bigStep ast
+  (val, shp) <- either (const Nothing) Just $ runBigStep $ bigStep ast
   if p val shp then return (ast, val, shp) else Nothing
 
 -- Generates an extremely simple value with a given shape,
