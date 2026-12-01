@@ -1,7 +1,9 @@
-module Semantics.Operational (bigStep, Error (..), reshape, rpoly, rpolyZ) where
+module Semantics.Operational (bigStep, runBigStep, Error (..), reshape, rpoly, rpolyZ) where
 
 import Control.Monad (when)
 import Control.Monad.Except
+import Control.Parallel qualified as P
+import Control.Parallel.Strategies qualified as P
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.List.NonEmpty qualified
 import GHC.Natural (Natural, naturalToInteger)
@@ -14,8 +16,8 @@ import Syntax.Rank (Rank (..))
 data Error
   = NoIndex Natural
   | NonFloatArgs {operator :: String, lhs :: AST, rhs :: AST, issueWithRHS :: Bool}
-  | NonFloatArgNot {ast :: AST}
-  | NonBoolArgIte {ast :: AST}
+  | NonFloatArg {ast :: AST}
+  | NonBoolArg {ast :: AST}
   | CatScalar {lhs :: AST, rhs :: AST, issueWithRHS :: Bool}
   | CatShapeMismatch {lhsShape :: [Natural], rhsShape :: [Natural]}
   | ApplyingNonApplicable AST
@@ -23,7 +25,10 @@ data Error
   | InvalidExpectedRank {err :: ErrorNoExpectedRank, argument :: AST}
   deriving (Show, Eq)
 
-bigStep :: AST -> Except Error (AST, Shape)
+runBigStep :: ExceptT Error P.Eval a -> Either Error a
+runBigStep = P.runEval . runExceptT
+
+bigStep :: AST -> ExceptT Error P.Eval (AST, Shape)
 -- Rules for constructing values and simplifying terms with zilde
 bigStep m@(Flt _) = return (m, Shape []) -- FLT
 bigStep m@(Lambda _ _) = return (m, Shape []) -- BOX
@@ -68,9 +73,12 @@ bigStep (App m0 m1) = do
 bigStep (Ite mb m0 m1) =
   bigStep mb >>= \case
     (Flt b, Shape []) | b == 0 || b == 1 -> if b == 1 then bigStep m0 else bigStep m1
-    _ -> throwError NonBoolArgIte {ast = mb}
+    _ -> throwError NonBoolArg {ast = mb}
 -- Rules for primitive floating point operators
 bigStep (Add m0 m1) = primitiveFloat (+) "+" m0 m1
+bigStep (Sub m0 m1) = primitiveFloat (-) "-" m0 m1
+bigStep (Mul m0 m1) = primitiveFloat (*) "*" m0 m1
+bigStep (Div m0 m1) = primitiveFloat (/) "/" m0 m1
 bigStep (Eq m0 m1) = primitiveFloat h "=" m0 m1
   where
     h a b = if a == b then 1 else 0
@@ -91,26 +99,35 @@ bigStep (LEq m0 m1) = primitiveFloat h "<=" m0 m1
     h a b = if a <= b then 1 else 0
 bigStep (Min m0 m1) = primitiveFloat min "min" m0 m1
 bigStep (Max m0 m1) = primitiveFloat max "max" m0 m1
-bigStep (Not m0) = do
-  let getFlt ev = case ev of (Flt a, Shape []) -> return a; _ -> throwError NonFloatArgNot {ast = m0}
-  a0 <- bigStep m0 >>= getFlt
-  let out = if a0 == 1 then 0 else 1
+bigStep (Floor m) = do
+  a <- bigStep m >>= \case (Flt a, Shape []) -> return a; _ -> throwError $ NonFloatArg m
+  return (Flt $ fromInteger $ floor a, Shape [])
+bigStep (Ceil m) = do
+  a <- bigStep m >>= \case (Flt a, Shape []) -> return a; _ -> throwError $ NonFloatArg m
+  return (Flt $ fromInteger $ ceiling a, Shape [])
+bigStep (Not m) = do
+  let getFlt ev = case ev of (Flt a, Shape []) | a == 0 || a == 1 -> return a; _ -> throwError $ NonBoolArg m
+  a <- bigStep m >>= getFlt
+  let out = if a == 1 then 0 else 1
   return (Flt out, Shape [])
 
 -- Free variables are stuck terms
 bigStep (Index n) = throwError (NoIndex n)
 
 -- Helper to evaluate primitive floating point operators
-primitiveFloat :: (Float -> Float -> Float) -> String -> AST -> AST -> Except Error (AST, Shape)
+primitiveFloat :: (Float -> Float -> Float) -> String -> AST -> AST -> ExceptT Error P.Eval (AST, Shape)
 primitiveFloat op opName m0 m1 = do
   let mkErr b = NonFloatArgs {operator = opName, lhs = m0, rhs = m1, issueWithRHS = b}
   let getFlt b ev = case ev of (Flt a, Shape []) -> return a; _ -> throwError (mkErr b)
-  a0 <- bigStep m0 >>= getFlt False
+  a0 <- parEval' (bigStep m0) >>= getFlt False -- Run LHS and RHS in parallel
   a1 <- bigStep m1 >>= getFlt True
   return (Flt $ op a0 a1, Shape [])
 
+parEval' :: ExceptT Error P.Eval a -> ExceptT Error P.Eval a
+parEval' = ExceptT . P.parEval . runExceptT
+
 -- Helps lift the Maybe monad into the Except monad.
-throwMaybe :: Error -> Maybe a -> Except Error a
+throwMaybe :: Error -> Maybe a -> ExceptT Error P.Eval a
 throwMaybe _ (Just a) = return a
 throwMaybe e Nothing = throwError e
 
@@ -127,7 +144,7 @@ rpoly (Nat er) (v', Shape s) (v0, Shape s0) = do
   slcm <- Semantics.Shape.lcm (Shape s) (Shape frnt) >>= getList
   let lhs = reshape slcm s v'
   let rhs = reshape (slcm ++ back) s0 v0
-  return $ applyArrays (length slcm) lhs rhs
+  return $ lhs `P.par` rhs `P.pseq` applyArrays (length slcm) lhs rhs
   where
     -- reshape leaves its result in a known structure (thanks to foldr Cat)
     -- Therefore both arguements are going to have the same structure
@@ -160,7 +177,9 @@ reshape target actual =
     copyData [] ast = ast
     copyData (d : ds) ast =
       let unfix = \case Fix t -> t; t -> t
-          (first :| inf) = Data.List.NonEmpty.cycle $ Fix . copyData ds . unfix <$> rows ast
+          parts = Fix . copyData ds . unfix <$> rows ast
+          -- Evaluate parts in parallel so that the recursive calls are parallelised
+          (first :| inf) = Data.List.NonEmpty.cycle (parts `P.using` P.evalTraversable P.rpar)
        in unrows $ first :| take (n2i d - 1) inf
 
 n2i :: Natural -> Int

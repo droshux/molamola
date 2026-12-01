@@ -17,6 +17,11 @@ data AST
   | Cat AST AST
   | Flt Float
   | Add AST AST
+  | Sub AST AST
+  | Mul AST AST
+  | Div AST AST
+  | Floor AST
+  | Ceil AST
   | Eq AST AST
   | NEq AST AST
   | Gt AST AST
