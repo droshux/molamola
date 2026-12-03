@@ -65,12 +65,16 @@ executable plpdi-mini-project
     other-modules:
         Syntax.Rank
         Syntax.Abstract
+        Syntax.Concrete
+        Syntax.Transformer
         Syntax.Test
         Semantics
         Semantics.Shape
         Semantics.Operational
         Semantics.DeBrujin
         Semantics.Test
+        Parser.Lexer
+        Parser.Parser
 
     -- LANGUAGE extensions used by modules in this package.
     -- other-extensions:
@@ -79,7 +83,9 @@ executable plpdi-mini-project
     build-depends:    base ^>=4.21.0.0,
                       mtl>=2.3.1,
                       QuickCheck,
-                      parallel
+                      parallel,
+                      megaparsec,
+                      text
 
     -- Directories containing source files.
     hs-source-dirs:   app

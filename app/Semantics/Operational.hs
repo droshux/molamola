@@ -6,8 +6,7 @@ import Control.Parallel qualified as P
 import Control.Parallel.Strategies qualified as P
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.List.NonEmpty qualified
-import GHC.Natural (Natural, naturalToInteger)
-import GHC.Num (integerToInt)
+import GHC.Natural (Natural)
 import Semantics.DeBrujin (applyLambda, applyRecurse)
 import Semantics.Shape (Shape (..), getList, lcm, rank)
 import Syntax.Abstract (AST (..), ErrorNoExpectedRank, expectedRank, rows, unrows)
@@ -18,8 +17,20 @@ data Error
   | NonFloatArgs {operator :: String, lhs :: AST, rhs :: AST, issueWithRHS :: Bool}
   | NonFloatArg {ast :: AST}
   | NonBoolArg {ast :: AST}
-  | CatScalar {lhs :: AST, rhs :: AST, issueWithRHS :: Bool}
-  | CatShapeMismatch {lhsShape :: [Natural], rhsShape :: [Natural]}
+  | CatScalar
+      { lhs :: AST,
+        rhs :: AST,
+        scalar :: AST,
+        issueWithRHS :: Bool
+      }
+  | CatShapeMismatch
+      { lhsShape :: [Natural],
+        rhsShape :: [Natural],
+        lhs :: AST,
+        lhsVal :: AST,
+        rhs :: AST,
+        rhsVal :: AST
+      }
   | ApplyingNonApplicable AST
   | RankSmallerThanExpected {expected :: Rank, argument :: AST}
   | InvalidExpectedRank {err :: ErrorNoExpectedRank, argument :: AST}
@@ -43,15 +54,24 @@ bigStep (Cat m0 m1) =
   let mkCatScalarErr = CatScalar m0 m1
    in bigStep m0 >>= \case
         (_, Semantics.Shape.Zilde) -> bigStep m1 -- ZEL
-        (_, Shape []) -> throwError $ mkCatScalarErr False
+        (v, Shape []) -> throwError $ mkCatScalarErr v False
         ev0@(v'0, Shape s0@(h0 : t0)) ->
           bigStep m1 >>= \case
             (_, Semantics.Shape.Zilde) -> return ev0 -- ZER
-            (_, Shape []) -> throwError $ mkCatScalarErr True
+            (v, Shape []) -> throwError $ mkCatScalarErr v True
             (v'1, Shape s1@(h1 : t1)) ->
               if t0 == t1
                 then return (Cat v'0 v'1, Shape $ (h0 + h1) : t0) -- CAT
-                else throwError $ CatShapeMismatch {lhsShape = s0, rhsShape = s1}
+                else
+                  throwError $
+                    CatShapeMismatch
+                      { lhsShape = s0,
+                        rhsShape = s1,
+                        lhsVal = v'0,
+                        rhsVal = v'1,
+                        lhs = m0,
+                        rhs = m1
+                      }
 -- Rules for applying terms to eachother
 bigStep (App m0 m1) = do
   ev1@(v0, s0) <- bigStep m1
@@ -140,7 +160,7 @@ rpolyZ m = App m Syntax.Abstract.Zilde
 -- Core rank-polymorphism procedure
 rpoly :: Rank -> (AST, Shape) -> (AST, Shape) -> Maybe AST
 rpoly (Nat er) (v', Shape s) (v0, Shape s0) = do
-  let (frnt, back) = flip splitAt s0 $ length s0 - n2i er
+  let (frnt, back) = flip splitAt s0 $ length s0 - fromIntegral er
   slcm <- Semantics.Shape.lcm (Shape s) (Shape frnt) >>= getList
   let lhs = reshape slcm s v'
   let rhs = reshape (slcm ++ back) s0 v0
@@ -180,7 +200,4 @@ reshape target actual =
           parts = Fix . copyData ds . unfix <$> rows ast
           -- Evaluate parts in parallel so that the recursive calls are parallelised
           (first :| inf) = Data.List.NonEmpty.cycle (parts `P.using` P.evalTraversable P.rpar)
-       in unrows $ first :| take (n2i d - 1) inf
-
-n2i :: Natural -> Int
-n2i = integerToInt . naturalToInteger
+       in unrows $ first :| take (fromIntegral d - 1) inf

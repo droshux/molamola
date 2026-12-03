@@ -1,0 +1,3 @@
+NB. TODO: Add "infinity" expected ranks to take in entire argument
+{0 1|{?(a<a')([b']_(@,a+1)).}0} 6 5_4
+

@@ -348,19 +348,28 @@ prop_bigStep_CAT = QC.forAll generator $ \case
       then QC.label "CAT Tail match!" $ basicRule (Cat m0 m1) (Cat v'0 v'1) (Shape (h0 + h1 : t0))
       else
         let res = runBigStep $ bigStep (Cat m0 m1)
-            expected = Left CatShapeMismatch {lhsShape = s0, rhsShape = s1}
+            expected =
+              Left
+                CatShapeMismatch
+                  { lhsShape = s0,
+                    rhsShape = s1,
+                    lhs = m0,
+                    rhs = m1,
+                    lhsVal = v'0,
+                    rhsVal = v'1
+                  }
          in res QC.=== expected
-  ((m0, _, Shape []), (m1, _, _)) -> expectCatScalar m0 m1 False
-  ((m0, _, _), (m1, _, Shape [])) -> expectCatScalar m0 m1 True
+  ((m0, v, Shape []), (m1, _, _)) -> expectCatScalar m0 m1 v False
+  ((m0, _, _), (m1, v, Shape [])) -> expectCatScalar m0 m1 v True
   _ -> QC.discard -- Other cases handled by ZEL/ZER, blocked by generator
   where
     generator = (,) <$> bigStepPremise nonZilde <*> bigStepPremise nonZilde
     nonZilde Syntax.Abstract.Zilde Semantics.Shape.Zilde = False
     nonZilde _ _ = True
-    expectCatScalar :: AST -> AST -> Bool -> QC.Property
-    expectCatScalar m0 m1 rhs =
+    expectCatScalar :: AST -> AST -> AST -> Bool -> QC.Property
+    expectCatScalar m0 m1 v rhs =
       let res = runBigStep $ bigStep $ Cat m0 m1
-          expected = Left $ CatScalar m0 m1 rhs
+          expected = Left $ CatScalar m0 m1 v rhs
        in res QC.=== expected
 
 prop_bigStep_ZUF :: QC.Property
