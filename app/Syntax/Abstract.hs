@@ -1,11 +1,11 @@
-module Syntax.Abstract (AST (..), valueNonZilde, value, expectedRank, ErrorNoExpectedRank (..), isApplicable, rows, unrows) where
+module Syntax.Abstract (AST (..), valueNonZilde, value, expectedRank, ErrorNoExpectedRank (..), isApplicable, rows, unrows, prettyPrint) where
 
 import Control.Monad ((>=>))
 import Data.Either (isRight)
 import Data.List.NonEmpty (NonEmpty (..), append)
 import GHC.Generics (Generic)
 import GHC.Natural (Natural)
-import Syntax.Rank (Rank)
+import Syntax.Rank (Rank (Zilde))
 
 data AST
   = Index Natural
@@ -49,7 +49,7 @@ valueNonZilde (Cat m0 m1) = Cat <$> (valueNonZilde m0 >>= fixed) <*> (valueNonZi
 valueNonZilde _ = Nothing
 
 value :: AST -> Maybe AST
-value Zilde = Just Zilde
+value Syntax.Abstract.Zilde = Just Syntax.Abstract.Zilde
 value m = valueNonZilde m
 
 data ErrorNoExpectedRank = NonValueOrZilde | NoRank | NonUniformRank deriving (Show, Eq)
@@ -79,3 +79,25 @@ rows ast = ast :| []
 -- Combine a list of ASTs into one array
 unrows :: NonEmpty AST -> AST
 unrows (first :| rest) = foldl Cat first rest
+
+prettyPrint :: AST -> String
+prettyPrint ast = maybe "?" prettyPrint' (value ast)
+
+prettyPrint' :: AST -> String
+prettyPrint' ast = reduceR (\a x -> a ++ "_" ++ x) $ flip fmap (rows ast) $ \case
+  Fix a@(Fix _) -> "[" ++ prettyPrint' a ++ "]"
+  Fix a@(Cat _ _) -> "[" ++ prettyPrint' a ++ "]"
+  Fix (Lambda Syntax.Rank.Zilde m) -> printBox m
+  Fix Syntax.Abstract.Zilde -> printZilde
+  Fix (Flt f) -> printFlt f
+  (Lambda Syntax.Rank.Zilde m) -> printBox m
+  Syntax.Abstract.Zilde -> printZilde
+  (Flt f) -> printFlt f
+  _ -> "?"
+  where
+    reduceR :: (a -> a -> a) -> NonEmpty a -> a
+    reduceR f (a :| as) = foldl f a as
+
+    printBox m = "{" ++ prettyPrint' m ++ "}"
+    printZilde = "."
+    printFlt f = if f - fromIntegral (floor f :: Int) == 0 then show (floor f :: Int) else show f
