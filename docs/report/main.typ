@@ -57,7 +57,35 @@ More detail can be found later in this report.
 
 == Implementation Details
 
+To evaluate a file: `cabal run exes -- run myfile.txt`
+
+The interpreter is written in Haskell,  using the Megaparsec library to build
+the parser. I chose to use this library as I was already familiar with it from a
+previous project. The parser converts source code into an initial abstract
+syntax tree (confusingly referred to as the "Concrete Syntax Tree (CST)" in the
+interpreter's source code) that matches closely with the naïve CFG for the
+language. Then the Concrete Syntax Tree is transformed into the abstract syntax
+tree that matches the syntax laid out above. This transformation stage is where
+a few syntactic sugar conveniences are added. Finally the abstract syntax tree
+is evaluated using a recursive interpreter based off the big step operational
+semantics described above. 
+
+The alignment of my formal semantics and interpreter implementation is evidenced
+by a suite of property tests built using the QuickCheck library. These tests can
+be run using `cabal run exes -- test`. Note that due to my implementation's poor
+performance of the `rpoly` procedure on large arrays, these tests have a
+tendency to time out. I attempted to remedy this by using the Parallel library
+but I suspect I have just changed the source of the performance issues to
+excessive multithreading overhead.
+
+Floating point numbers use the standard `Float` haskell type.
+
+For a more detailed introduction to the concrete syntax, see Appendix 2.
+
 == Example Program
+
+Examples can be found in the `examples/` directory.
+// TODO: Provide a detailed explanation of a particularly cool example
 
 == Reflection
 
@@ -67,6 +95,11 @@ the Remora programming language (#link("https://arxiv.org/abs/1912.13451")). The
 key distinction is that Remora is statically typed (with a dependent type
 system) wheras #languageName has no type system.
 
-== Appendix: Additional rules
+== Appendix 1: Additional rules
 
-#include "./appendix.typ"
+#include "./appendix_1.typ"
+
+
+== Appendix 2: A brief rundown of the concrete syntax
+
+#include "./appendix_2.typ"

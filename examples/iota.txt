@@ -1,0 +1,2 @@
+NB. Iota n generates the range 0..(n-1)
+{{?(a<a')([a]_(@,a+1)).}0} 6
