@@ -26,10 +26,10 @@ the array lingo) context. These binary/unary operators are automatically wrapped
 in lambdas (with expected rank zero) in the transformation step if the
 transformer is not certain they are only applied to scalars.
 
-Attention should be paid to the special binary operator `,`: this is an infix
+Special attention should be paid to the `,` binary operator: this is an infix
 function application operator that (like other operators) associates right
 (`a,bc` is equivalent to `a(bc)`). Haskell users will recognise this as the `$`
-operator. 
+operator, and plays the same role of reducing parenthesis clutter. 
 
 The lowest precedence construct is the ternary: `?abc` which evaluates to `b` if
 `a` is one and `c` if `a` is zero. To avoid ambiguity, the three arguments have
@@ -52,7 +52,7 @@ function requires more than 26 arguments, you are doing something very silly.
 
 What happens if the function body references no variables? The function is
 assumed to take one argument, of expected rank $zilde$. So `{5}` transforms to
-$lambda zilde.5$. This makes the syntax for ragged arrays particularly adorable:
+$lambda #h(-1pt) zilde.5$. This makes the syntax for ragged arrays particularly adorable:
 `{1}_{2_3}_{4_5}`, simply replace the square brackets with curly ones.
 
 To reference variables of an outer function from an inner function, use one or
